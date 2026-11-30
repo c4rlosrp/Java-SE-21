@@ -123,6 +123,24 @@ public class Shop {
 //
 //        }
 
+        pm.createProduct(164, "Kombucha", BigDecimal.valueOf(1.99), Rating.NOT_RATED);
+        pm.reviewProduct(164, Rating.TWO_STAR, "Looks like tea but is it?");
+        pm.reviewProduct(164, Rating.FOUR_STAR, "Fine tea");
+        pm.reviewProduct(164, Rating.ONE_STAR, "This is not tea");
+        pm.reviewProduct(164, Rating.FIVE_STAR, "Perfect!");
+        pm.printProductReport(164);
+
+
+        pm.dumpData();
+        pm.restoreData();
+
+
+        pm.printProducts(p -> p.getPrice().floatValue() < 2,
+                (p1, p2) ->
+                        p2.getRating().ordinal() - p1.getRating().ordinal()
+        );
+
+
 //        pm.printProducts((pr1,pr2)-> pr1.getRating().ordinal() - pr2.getRating().ordinal());
 
 //        Comparator<Product> priceSorter = (pr1,pr2) -> pr2.getPrice().compareTo(pr1.getPrice());
