@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 /**
  * @author manana
  **/
+@SuppressWarnings({"unchecked", "unused", "FieldMayBeFinal"})
 public class ProductManager {
     private Product product;
     private Review review;
@@ -281,7 +282,6 @@ public class ProductManager {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public void restoreData(){
         try {
             Path tempFile = Files.list(tempFolder)
