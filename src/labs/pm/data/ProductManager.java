@@ -22,10 +22,12 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.FormatStyle;
 import java.util.*;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collector;
 import java.util.stream.Collectors;
 
 /**
@@ -33,74 +35,110 @@ import java.util.stream.Collectors;
  **/
 @SuppressWarnings({"unchecked", "unused", "FieldMayBeFinal"})
 public class ProductManager {
+
     private Product product;
     private Review review;
 
     private static final Logger logger = Logger.getLogger(ProductManager.class.getName());
 
-    private ResourceBundle config = ResourceBundle.getBundle("labs.pm.data.config");
-    private MessageFormat reviewFormat = new MessageFormat(config.getString("review.data.format"));
-    private MessageFormat productFormat = new MessageFormat(config.getString("product.data.format"));
+    private final ResourceBundle config = ResourceBundle.getBundle("labs.pm.data.config");
+    private final MessageFormat reviewFormat = new MessageFormat(config.getString("review.data.format"));
+    private final MessageFormat productFormat = new MessageFormat(config.getString("product.data.format"));
 
     private Review[] reviews = new Review[5];
     private Map<Product, List<Review>> products = new HashMap<>();
-    private static Map<String, ResourceFormatter> formatters =
+    private static final Map<String, ResourceFormatter> formatters =
             Map.of("en-GB", new ResourceFormatter(Locale.UK),
                     "en-US", new ResourceFormatter(Locale.US),
-                    "es-ES", new ResourceFormatter(Locale.of("es","ES")),
+                    "es-ES", new ResourceFormatter(Locale.of("es", "ES")),
                     "fr-FR", new ResourceFormatter(Locale.FRANCE),
                     "zh-CN", new ResourceFormatter(Locale.CHINA));
 
-    private ResourceFormatter formatter;
+//    private ResourceFormatter formatter;
+
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Lock writeLock = lock.writeLock();
+    private final Lock readLock = lock.readLock();
+
 
     // cargamos las rutas donde vamos a guardar los archivos
-    private Path reportsFolder = Path.of(config.getString("reports.folder"));
+    private final Path reportsFolder = Path.of(config.getString("reports.folder"));
 
-    private Path dataFolder = Path.of(config.getString("data.folder"));
+    private final Path dataFolder = Path.of(config.getString("data.folder"));
 
-    private Path tempFolder = Path.of(config.getString("temp.folder"));
+    private final Path tempFolder = Path.of(config.getString("temp.folder"));
 
+    private static final ProductManager pm = new ProductManager();
 
-
-    public ProductManager (String languageTag){
-        changeLocale(languageTag);
+    private ProductManager() {
+//        changeLocale(languageTag);
         loadAllData();
     }
 
-    public ProductManager (Locale locale){
-        this(locale.toLanguageTag());
+//    public ProductManager (Locale locale){
+//        this(locale.toLanguageTag());
+//    }
+
+
+    public ResourceFormatter changeLocale(String languageTag) {
+        return formatters.getOrDefault(languageTag, formatters.get("en-GB"));
     }
 
-    public void changeLocale(String languageTag){
-        formatter = formatters.getOrDefault(languageTag,formatters.get("en-GB"));
-    }
-
-    public static Set<String> getSupporterLocales(){
+    public static Set<String> getSupporterLocales() {
         return formatters.keySet();
     }
 
-    public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore){
-        product = new Food(id, name, price, rating, bestBefore);
+    public static ProductManager getInstance() {
+        return pm;
+    }
 
-        //Crear listado de reseñas por producto
-        products.putIfAbsent(product, new ArrayList<>());
+
+    public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore) {
+        Product product = null;
+
+        try {
+            writeLock.lock();
+
+            product = new Food(id, name, price, rating, bestBefore);
+
+            //Crear listado de reseñas por producto
+            products.putIfAbsent(product, new ArrayList<>());
+
+        } catch (Exception e) {
+            logger.log(Level.INFO,
+                    "Error adding product " + e.getMessage());
+        } finally {
+            writeLock.unlock();
+        }
+
         return product;
     }
 
-    public Product createProduct(int id, String name, BigDecimal price, Rating rating){
-        product = new Drink(id, name, price, rating);
+    public Product createProduct(int id, String name, BigDecimal price, Rating rating) {
+        Product product = null;
+        try {
+            writeLock.lock();
 
-        //Crear listado de reseñas por producto
-        products.putIfAbsent(product, new ArrayList<>());
+            product = new Drink(id, name, price, rating);
+
+            //Crear listado de reseñas por producto
+            products.putIfAbsent(product, new ArrayList<>());
+
+        } catch (Exception e) {
+            logger.log(Level.INFO,
+                    "Error adding product " + e.getMessage());
+        } finally {
+            writeLock.unlock();
+        }
         return product;
     }
 
-    public Product reviewProduct(Product product, Rating rating, String comments) {
+    private Product reviewProduct(Product product, Rating rating, String comments) {
 
         List<Review> reviews = products.get(product);
         products.remove(product, reviews);
 
-        reviews.add(new Review(rating,comments));
+        reviews.add(new Review(rating, comments));
 
         product = product.applyRating(
                 Rateable.convert(
@@ -125,17 +163,22 @@ public class ProductManager {
         return product;
     }
 
-    public Product reviewProduct ( int id, Rating rating, String comments){
+    public Product reviewProduct(int id, Rating rating, String comments) {
 
         try {
+            writeLock.lock();
             return reviewProduct(findProduct(id), rating, comments);
         } catch (ProductManagerException e) {
             logger.log(Level.INFO, e.getMessage());
             return null;
+        } finally {
+            writeLock.unlock();
         }
     }
 
-    public void printProductReport(Product product) throws IOException {
+    private void printProductReport(Product product, String languageTag, String client) throws IOException {
+
+        ResourceFormatter formatter = changeLocale(languageTag);
 
         List<Review> reviews = products.get(product);
         Collections.sort(reviews);
@@ -143,15 +186,15 @@ public class ProductManager {
         Path productFile = reportsFolder.resolve(
                 MessageFormat.format(
                         config.getString("report.file"),
-                        product.getId()
+                        product.getId(),
+                        client
                 )
         );
 
-        try(PrintWriter txt = new PrintWriter(
+        try (PrintWriter txt = new PrintWriter(
                 new OutputStreamWriter(
                         Files.newOutputStream(productFile,
                                 StandardOpenOption.CREATE), "UTF-8"))) {
-
 
 
             txt.append(formatter.formatProduct(product) + System.lineSeparator());
@@ -185,48 +228,59 @@ public class ProductManager {
 //        }
 
 
-
-
             System.out.println(txt);
         }
     }
 
-    public void printProductReport(int id){
+    public void printProductReport(int id, String languageTag, String client) {
         try {
-            printProductReport(findProduct(id));
+            writeLock.lock();
+            printProductReport(findProduct(id), languageTag, client);
         } catch (ProductManagerException e) {
             logger.log(Level.INFO, e.getMessage());
         } catch (IOException e) {
             logger.log(Level.SEVERE,
                     "Error printing prodcut report " + e.getMessage(), e);
+        } finally {
+            writeLock.unlock();
         }
     }
 
-    public void printProducts(Predicate<Product> filter, Comparator<Product> sorter){
-        StringBuilder txt = new StringBuilder();
+    public void printProducts(Predicate<Product> filter,
+                              Comparator<Product> sorter, String languageTag) {
 
-        products.keySet()
-                .stream()
-                .sorted(sorter)
-                .filter(filter)
-                .forEach(p -> txt.append(formatter.formatProduct(p) + '\n'));
+        try{
+            readLock.lock();
+
+            ResourceFormatter formatter = changeLocale(languageTag);
+            StringBuilder txt = new StringBuilder();
+
+            products.keySet()
+                    .stream()
+                    .sorted(sorter)
+                    .filter(filter)
+                    .forEach(p -> txt.append(formatter.formatProduct(p) + '\n'));
 
 
-//        List<Product> productList = new ArrayList<>(products.keySet());
-//        productList.sort(sorter);
+    //        List<Product> productList = new ArrayList<>(products.keySet());
+    //        productList.sort(sorter);
 
 
-//        for (Product product: productList){
-//            txt.append(formatter.formatProduct(product));
-//            txt.append("\n");
-//        }
+    //        for (Product product: productList){
+    //            txt.append(formatter.formatProduct(product));
+    //            txt.append("\n");
+    //        }
 
-        System.out.println(txt);
+            System.out.println(txt);
+        }finally {
+            readLock.unlock();
+        }
+
     }
 
     //TODO: 288
 
-    private  List<Review> loadReviews(Product product){
+    private List<Review> loadReviews(Product product) {
         List<Review> reviews = null;
 
         Path file = dataFolder.resolve(
@@ -235,9 +289,9 @@ public class ProductManager {
                         product.getId()
                 ));
 
-        if(Files.notExists(file)){
+        if (Files.notExists(file)) {
             reviews = new ArrayList<>();
-        }else {
+        } else {
             try {
                 reviews = Files.lines(file, Charset.forName("UTF-8"))
                         .map(text -> parseReview(text))
@@ -252,7 +306,7 @@ public class ProductManager {
         return reviews;
     }
 
-    private Product loadProduct (Path file){
+    private Product loadProduct(Path file) {
         Product product = null;
         try {
             product = parseProduct(
@@ -268,21 +322,21 @@ public class ProductManager {
         return product;
     }
 
-    private void loadAllData(){
+    private void loadAllData() {
         try {
             products = Files.list(dataFolder)
                     .filter(file -> file.getFileName().toString().startsWith("product"))
                     .map(file -> loadProduct(file))
                     .filter(product -> product != null)
                     .collect(Collectors.toMap(product -> product,
-                                            product -> loadReviews(product)));
+                            product -> loadReviews(product)));
         } catch (IOException e) {
             logger.log(Level.SEVERE,
                     "Error loading data " + e.getMessage());
         }
     }
 
-    public void restoreData(){
+    public void restoreData() {
         try {
             Path tempFile = Files.list(tempFolder)
                     .filter(path ->
@@ -293,8 +347,8 @@ public class ProductManager {
             try (ObjectInputStream in = new ObjectInputStream(
                     Files.newInputStream(tempFile,
                             StandardOpenOption.DELETE_ON_CLOSE)
-            )){
-                products = (HashMap)in.readObject();
+            )) {
+                products = (HashMap) in.readObject();
             }
 
         } catch (Exception e) {
@@ -303,29 +357,29 @@ public class ProductManager {
         }
     }
 
-    public void dumpData(){
+    public void dumpData() {
         try {
-            if(Files.notExists(tempFolder)){
+            if (Files.notExists(tempFolder)) {
                 Files.createDirectory(tempFolder);
             }
             Path tempFile = tempFolder.resolve(
                     MessageFormat.format(config.getString("temp.file"), Instant.now().toString()
                             .replace(":", ""))
             );
-            try(ObjectOutputStream out = new ObjectOutputStream(
+            try (ObjectOutputStream out = new ObjectOutputStream(
                     Files.newOutputStream(tempFile,
-                            StandardOpenOption.CREATE))){
+                            StandardOpenOption.CREATE))) {
                 out.writeObject(products);
                 products = new HashMap<>();
             }
-        }catch (IOException e){
+        } catch (IOException e) {
             logger.log(Level.SEVERE,
                     "Error  dumping data " + e.getMessage());
         }
     }
 
     private Review parseReview(String text) throws ProductManagerException {
-        Review review= null;
+        Review review = null;
         try {
             Object[] values = reviewFormat.parse(text);
             review = new Review(
@@ -339,24 +393,25 @@ public class ProductManager {
         return review;
     }
 
-    private Product parseProduct(String text){
+    private Product parseProduct(String text) {
+
         Product product = null;
         try {
             Object[] values = productFormat.parse(text);
-            int id  = Integer.parseInt((String) values[1]);
+            int id = Integer.parseInt((String) values[1]);
             String name = (String) values[2];
             BigDecimal price = BigDecimal.valueOf(
                     Double.parseDouble(
                             (String) values[3]
                     ));
             Rating rating = Rateable.convert(Integer.parseInt((String) values[4]));
-            switch ((String) values[0]){
+            switch ((String) values[0]) {
                 case "D":
-                    product = new Drink(id, name , price, rating);
+                    product = new Drink(id, name, price, rating);
                     break;
                 case "F":
-                    LocalDate bestBefore = LocalDate.parse((String) values[5], formatter.dateFormat);
-                    product = new Food(id, name , price, rating, bestBefore);
+                    LocalDate bestBefore = LocalDate.parse((String) values[5]);
+                    product = new Food(id, name, price, rating, bestBefore);
                     break;
             }
         } catch (ParseException | NumberFormatException | DateTimeParseException e) {
@@ -367,24 +422,31 @@ public class ProductManager {
     }
 
 
-    public Map<String, String> getDiscounts(){
+    public Map<String, String> getDiscounts(String languageTag) {
 
+        try {
+            readLock.lock();
 
-        return products.keySet()
-                .stream()
-                .collect(
-                        Collectors.groupingBy(
-                                (Product product) ->product.getRating().getStars(),
-                                Collectors.collectingAndThen(
-                                        Collectors.summingDouble(
-                                                (Product product) -> product.getDiscountRate().doubleValue()),
-                                        discount -> formatter.moneyFomart.format(discount)
-                                )
-                        )
-                );
+            ResourceFormatter formatter = changeLocale(languageTag);
+
+            return products.keySet()
+                    .stream()
+                    .collect(
+                            Collectors.groupingBy(
+                                    (Product product) -> product.getRating().getStars(),
+                                    Collectors.collectingAndThen(
+                                            Collectors.summingDouble(
+                                                    (Product product) -> product.getDiscountRate().doubleValue()),
+                                            discount -> formatter.moneyFomart.format(discount)
+                                    )
+                            )
+                    );
+        }finally {
+            readLock.unlock();
+        }
     }
 
-    public Product findProduct (int id) throws ProductManagerException {
+    public Product findProduct(int id) throws ProductManagerException {
 //        Product result = null;
 //
 //        for (Product product : products.keySet()) {
@@ -394,32 +456,40 @@ public class ProductManager {
 //            }
 //        }
 //        return result;
-
-    return products.keySet()
-            .stream()
-            .filter(p -> p.getId() == id)
-            .findFirst()
+        try {
+            readLock.lock();
+            return products.keySet()
+                    .stream()
+                    .filter(p -> p.getId() == id)
+                    .findFirst()
 //            .orElseGet(() -> null);
 //            .get();
-            .orElseThrow(() -> new ProductManagerException("Product with id " +  id + " not found"));
+                    .orElseThrow(() -> new ProductManagerException(
+                            "Product with id " + id + " not found"));
+
+        } finally {
+            readLock.unlock();
+        }
     }
 
     // Clase anidada estática: solo la usa ProductManager
-    private static class ResourceFormatter{
+    private static class ResourceFormatter {
         private Locale locale;
         private ResourceBundle resources;
         private DateTimeFormatter dateFormat;
         private NumberFormat moneyFomart;
+
         // La lógica que habia del Constructor de ProductManager se traslada a la clase anidada
-        private ResourceFormatter(Locale locale){
+        private ResourceFormatter(Locale locale) {
             this.locale = locale;
             resources = ResourceBundle.getBundle("labs.pm.data.resources", locale);
             dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT).localizedBy(locale);
             moneyFomart = NumberFormat.getCurrencyInstance(locale);
         }
-        private String formatProduct (Product product){
+
+        private String formatProduct(Product product) {
             // switch exhaustivo: Product es sealed y solo permite food y drink
-            String type = switch (product){
+            String type = switch (product) {
                 case Food food -> resources.getString("food");
                 case Drink drink -> resources.getString("drink");
             };
@@ -431,13 +501,13 @@ public class ProductManager {
                     type));
         }
 
-        private String formatReview(Review review){
+        private String formatReview(Review review) {
             return (MessageFormat.format(resources.getString("review"),
                     review.rating().getStars(),
                     review.comments()));
         }
 
-        private String getText(String key){
+        private String getText(String key) {
             return resources.getString(key);
         }
     }
